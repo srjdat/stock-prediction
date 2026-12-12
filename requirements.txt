@@ -4,3 +4,4 @@ scikit-learn
 torch
 pandas
 numpy
+matplotlib>=3.7
