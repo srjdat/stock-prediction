@@ -2,7 +2,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import yfinance as yf
 from sklearn.metrics import root_mean_squared_error, r2_score, mean_absolute_error
-from data_init import init
+from data_init import FORECAST_HORIZONS, init, print_test_errors, split_target_rows
 
 def ade_derivative(y, k, N_ADE) -> float:
     """
@@ -26,6 +26,7 @@ def ade_derivative(y, k, N_ADE) -> float:
         For constant prices C, it gives -12*C/N_ADE**2, not zero.
     """
 
+    # user validation
     if N_ADE < 1:
         raise ValueError('N_ADE must be a positive integer.')
     if k < N_ADE + 1:
@@ -45,7 +46,6 @@ def ade_derivative(y, k, N_ADE) -> float:
     return a_1k
 
 def ade_forecast(y, k, N_ADE, delta_k) -> float:
-
     """
         y = Signal array; DataFrame, Array, etc.
         k = Current time step
@@ -64,86 +64,53 @@ def _print_error_metrics(actual, predicted):
     r_sqrd = r2_score(actual, predicted)
     print(f"RMSE = {rmse} \n MAE = {mae} \n R^2 = {r_sqrd}")
 
-def ade():
+def ade(*, show: bool = True):
     df: pd.DataFrame = init(ade = True) # type: ignore
     # window size for ade got from: Cui, T., Xu, G., Zhou, A., Chen, J., Cook, A., & Wang, Z. (2026). APSO-enhanced algebraic derivative estimation approach for real-time traffic flow prediction on critical road sections during wildfire evacuation. Transportmetrica B: Transport Dynamics, 14(1). https://doi.org/10.1080/21680566.2025.2612243
     N_ADE = 60 # how much data we use to predict
-    delta = 1 # how many trading days to predict ahead
-    comparison_start = N_ADE + 1 + delta
+    _, _, test_targets = split_target_rows(len(df))
+    comparison_start = test_targets[0]
 
-    ade_preds = []
-    ade_preds_time = []
-    for k in range(N_ADE + 1, len(df) - delta):
-        forecast = ade_forecast(y=df['Close'], k=k, N_ADE=N_ADE, delta_k=delta)
-        ade_preds.append(forecast)
-        ade_preds_time.append(df.index[k + delta])
+    for delta in FORECAST_HORIZONS:
+        ade_preds = [ade_forecast(df['Close'], target - delta, N_ADE, delta) for target in test_targets]
+        prediction_column = f'ade_pred_{delta}'
+        error_column = f'ade_error_{delta}'
+        df[prediction_column] = pd.Series(ade_preds, index=df.index[test_targets], dtype=float)
+        df[error_column] = df[prediction_column] - df['Close']
+        label = f'{delta}-day ADE forecast (N_ADE={N_ADE})'
+        test_estimate = df[prediction_column].iloc[test_targets].to_frame(label)
+        print_test_errors(df['Close'], test_estimate, delta)
 
-    prediction_column = f'ade_pred_{delta}'
-    error_column = f'ade_error_{delta}'
-    df[prediction_column] = pd.Series(ade_preds, index=ade_preds_time, dtype=float)
-    df[error_column] = df[prediction_column] - df['Close']
+        # Compare every horizon on the same target dates.
+        # df_cleaned = df.iloc[comparison_start:].dropna(subset=['Close', prediction_column])
+        # if len(df_cleaned) < 2:
+        #     raise ValueError('Not enough price data to compare the ADE horizons.')
+        #
+        # print(f"Errors for N_ADE= {N_ADE}, horizon= {delta} trading days")
+        # _print_error_metrics(df_cleaned['Close'], df_cleaned[prediction_column])
+        # print(f"Average error for horizon={delta} trading days: {df_cleaned[error_column].mean()}")
 
-    # Compare every horizon on the same target dates.
-    # df_cleaned = df.iloc[comparison_start:].dropna(subset=['Close', prediction_column])
-    # if len(df_cleaned) < 2:
-    #     raise ValueError('Not enough price data to compare the ADE horizons.')
-    #
-    # print(f"Errors for N_ADE= {N_ADE}, horizon= {delta} trading days")
-    # _print_error_metrics(df_cleaned['Close'], df_cleaned[prediction_column])
-    # print(f"Average error for horizon={delta} trading days: {df_cleaned[error_column].mean()}")
+    df_plot = df.iloc[comparison_start:]
 
-    df['shifted_close'] = df['Close'].shift(delta)
-    df['shifted_close_error'] = df['shifted_close'] - df['Close']
-    ade_label = f'{delta}-day ADE forecast (N_ADE={N_ADE})'
-    shift_label = f'Close shifted right {delta} trading day'
-
-    # df_shifted = df.dropna(subset=['Close', 'shifted_close'])
-    # print(f"Errors for {shift_label}")
-    # _print_error_metrics(df_shifted['Close'], df_shifted['shifted_close'])
-    # print(f"Average shifted-close error: {df_shifted['shifted_close_error'].mean()}")
-
-    df_plot = df.iloc[comparison_start:].dropna(subset=['Close', prediction_column, 'shifted_close'])
-    if len(df_plot) >= 2:
-        print(f"Error comparison on {len(df_plot)} matching target dates")
-        for label, price_column, residual_column in (
-            (ade_label, prediction_column, error_column),
-            (shift_label, 'shifted_close', 'shifted_close_error'),
-        ):
-            print(f"Errors for {label}")
-            _print_error_metrics(df_plot['Close'], df_plot[price_column])
-            print(f"Mean signed error = {df_plot[residual_column].mean()}")
-
-        absolute_error_difference = df_plot[error_column].abs() - df_plot['shifted_close_error'].abs()
-        print(f"MAE difference (ADE minus shifted close) = {absolute_error_difference.mean():+.6f}")
-    else:
-        print('At least two matching target dates are needed to compare errors.')
-
-    _, axes = plt.subplots(
-        2, 1, figsize=(12, 7), sharex=True,
-        gridspec_kw={'height_ratios': [2, 1]},
-        layout='constrained'
+    fig, axes = plt.subplots(
+        len(FORECAST_HORIZONS), 1, figsize=(12, 9), sharex=True, sharey=True,
+        squeeze=False, layout='constrained',
     )
+    axes = axes[:, 0]
+    fig.suptitle('ADE forecasts on the shared test period')
 
-    axes[0].plot(df_plot.index, df_plot['Close'], label='Actual Price', color='black', alpha=.7)
-    ade_line, = axes[0].plot(df_plot.index, df_plot[prediction_column], label=ade_label, linewidth=1)
-    axes[1].plot(df_plot.index, df_plot[error_column], label=ade_label, color=ade_line.get_color(), linewidth=1)
-
-    shifted_line, = axes[0].plot(df_plot.index, df_plot['shifted_close'], label=shift_label, linewidth=1)
-    axes[1].plot(df_plot.index, df_plot['shifted_close_error'], label=shift_label, color=shifted_line.get_color(), linewidth=1)
-
-    axes[0].set_title('ADE Forecasts and Shifted Close')
-    axes[0].set_ylabel('Price ($)')
-    axes[0].legend()
-
-    axes[1].axhline(0, color='black', linestyle='--', linewidth=1)
-    axes[1].set_ylabel('Difference from actual ($)')
-    axes[1].set_xlabel('Target Date')
-    axes[1].legend()
-
-    for ax in axes:
+    for delta, ax in zip(FORECAST_HORIZONS, axes):
+        ax.plot(df_plot.index, df_plot['Close'], label='Actual Close', color='black', alpha=.7)
+        ax.plot(df_plot.index, df_plot[f'ade_pred_{delta}'], label=f'ADE forecast (N_ADE={N_ADE})', linewidth=1)
+        ax.set_title(f'{delta}-trading-day horizon')
+        ax.set_ylabel('Closing price ($)')
         ax.grid(alpha=.25)
 
-    plt.show()
+    axes[-1].set_xlabel('Target date')
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='outside lower center', ncols=len(labels))
+    if show:
+        plt.show()
     return df
 
 
