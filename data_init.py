@@ -1,15 +1,41 @@
-import datetime
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass
+
 import pandas as pd
 import yfinance as yf
 import numpy as np
+from sklearn.metrics import r2_score
 
-def initialize_df(ticker: str, start_date: str, end_date: str) -> pd.DataFrame:
+TICKER = 'MSTR'
+START_DATE = '2024-10-28'
+END_DATE = '2026-11-21'
+FORECAST_HORIZONS = (1, 5, 10)
+LOOKBACK = 5
+MOVE_THRESHOLD = 0.005
+TRAINING_SESSIONS = 750
+VALIDATION_SESSIONS = 250
+TEST_SESSIONS = 250
+FEATURE_SETS = ('Without indicators', 'With indicators')
+INDICATOR_COLUMNS = (
+    'Distance From High', 'Distance From Low', 'SMA20', 'SMA50', 'bb_position', 'bb_width',
+    'normalized ATR', 'Daily Change', 'Volatility', 'rvol', 'rsi', 'EMA12', 'EMA26', 'MACD',
+    'Signal Line', 'macd hist', 'one_day_window', 'one_week_window', 'one_month_window',
+    'three_month_window', 'six_month_window', 'one_year_window',
+)
 
-    # start from a year back so we can have 52 week high low and other stuff already loaded in
-    start_date_original = datetime.date.strptime(start_date, "%Y-%m-%d")
-    start_date = start_date_original.replace(year=start_date_original.year-1) # type: ignore
-    df = pd.DataFrame(yf.Ticker(ticker=ticker).history(start=start_date, end=end_date))
+
+def load_prices(ticker: str = TICKER, start_date: str = START_DATE, end_date: str = END_DATE) -> pd.DataFrame:
+    """Load the raw trading history without computing technical indicators."""
+    prices = yf.Ticker(ticker=ticker).history(start=start_date, end=end_date)
+    if prices.empty:
+        raise ValueError(f'No price history returned for {ticker} from {start_date} to {end_date}.')
+    return prices
+
+
+def initialize_df(ticker: str = TICKER, start_date: str = START_DATE, end_date: str = END_DATE) -> pd.DataFrame:
+    """Compute indicators with enough prehistory for the 252-session windows."""
+    warmup_start = (pd.Timestamp(start_date) - pd.DateOffset(months=13)).date().isoformat()
+    df = load_prices(ticker, warmup_start, end_date).copy()
 
     # all these calculations are from https://github.com/srjdat/finance-trader
     # some of the calculations have been removed or changed to be percent based from the Close price
@@ -38,17 +64,11 @@ def initialize_df(ticker: str, start_date: str, end_date: str) -> pd.DataFrame:
     true_range = tr1 - tr2
 
     n = 14
-    # instantiate the atr dataframe
-    temp = true_range.iloc[0:n].mean() # get the first 14 day average
-
-    # start the atr series
-    atr_values = [np.nan] * (n-1) # first 14 is going to be nan
-    atr_values.append(temp) # add temp to the 14th index
-
-    # get the rest
-    for i in range(n, len(true_range)): # smma
-        temp = (temp * (n-1) + true_range.iloc[i]) / n  # yesterday's temp value becomes today's atr value
-        atr_values.append(temp)  # add today's temp into atr
+    atr_values = [np.nan] * len(true_range)
+    if len(true_range) >= n:
+        atr_values[n - 1] = true_range.iloc[:n].mean()
+        for i in range(n, len(true_range)):
+            atr_values[i] = (atr_values[i - 1] * (n - 1) + true_range.iloc[i]) / n
 
     df['ATR'] = pd.Series(data=atr_values, index=true_range.index) # add it into df
     df['normalized ATR'] = df['ATR'] / df['Close']
@@ -98,24 +118,23 @@ def initialize_df(ticker: str, start_date: str, end_date: str) -> pd.DataFrame:
     df['six_month_window'] = (df['Close'] - df['Close'].shift(125)) / df['Close'].shift(125) * 100
     df['one_year_window'] = (df['Close'] - df['Close'].shift(252)) / df['Close'].shift(252) * 100
 
-    # make df only from start date to end date
-    df = df.iloc[252:len(df)]
+    return df.loc[start_date:]
 
-    return df # return the dataframe
+def walk_forward(
+    rows: int, step_size: int, train_size: int, test_size: int, *, include_partial: bool = False
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    last_start = rows - (1 if include_partial else test_size)
+    return [
+        (np.arange(test_start), np.arange(test_start, min(test_start + test_size, rows)))
+        for test_start in range(train_size, last_start + 1, step_size)
+    ]
 
-def walk_forward(rows: int, step_size: int, train_size: int, test_size: int) -> list[tuple]:
-    start = 0 # we start at index 0
-    return_list = [] # initialize an empty list that we're going to append to
 
-    while (start + train_size + test_size) <= rows:
-        train_index = np.arange(0, start+train_size) # train from start to train limit
-        test_index = np.arange(start+train_size, start+train_size+test_size) # test form end of train to end of test size
-
-        return_list.append((train_index, test_index)) # list of tuples that have train and test index
-
-        start = start + step_size
-
-    return return_list
+def _direction_labels(returns: pd.Series, threshold: float) -> pd.Series:
+    return pd.Series(
+        np.select([returns > threshold, returns < -threshold], [1, 0], np.nan),
+        index=returns.index,
+    )
 
 def label(df: pd.DataFrame, horizon: int, threshold: float) -> pd.DataFrame:
 
@@ -124,27 +143,130 @@ def label(df: pd.DataFrame, horizon: int, threshold: float) -> pd.DataFrame:
 
     # 1 if close tomorrow - close / close > threshold else 0 if close tomorrow - close / close < -threshold
     new_df['Difference'] = (new_df['Close Tomorrow'] - new_df['Close']) / new_df['Close']
-    new_df['Label'] = (np.select([new_df['Difference'] > threshold, new_df['Difference'] < -threshold], [1, 0], np.nan)) # make the ones in between the threshold nan
+    new_df['Label'] = _direction_labels(new_df['Difference'], threshold)
 
     new_df = new_df.dropna(subset=['Label'])
     new_df['Label'] = new_df['Label'].astype(int) # convert it to int after dropping nans because nans to int conversion throws runtime error
     return new_df
 
-def init(ade: bool = False) -> pd.DataFrame[any] | tuple[pd.Series[Any], pd.DataFrame[Any]]: # type: ignore 
-    df = pd.DataFrame(yf.Ticker(ticker='NVDA').history(start='2024-01-01', end='2026-09-4'))
-    ticker = 'NVDA'
-    start_date = '2025-01-01'
-    end_date = '2026-11-21'
-    df = initialize_df(ticker=ticker, start_date=start_date, end_date=end_date)
-    
-    if ade: # if we are getting data for ade
-        return pd.DataFrame(df['Close'])
-    else: 
-        df = label(df=df, horizon=5, threshold=.005)
-        df['pos'] = np.arange(len(df))
-        label_df = df['Label']
-        features_df = df.drop(columns=['Label', 'Difference', 'Close Tomorrow', 'pos', 'Close', 'Open', 'High', 'Low', 'Dividends', 'Stock Splits', 'Upper Band', 'Lower Band', '52wkHigh', '52wkLow', 'ATR', ]) # drop a bunch of columns that may contribute to overfitting or aren't useful in this case
-        return (label_df, features_df) # type: ignore [label_df]  
-        
-        
+def init(ade: bool = False) -> pd.DataFrame | tuple[pd.Series, pd.DataFrame]:
+    if ade:
+        return load_experiment_prices()[['Close']]
+    df = label(initialize_df(), horizon=5, threshold=MOVE_THRESHOLD)
+    return df['Label'], df[['Volume', *INDICATOR_COLUMNS]]
 
+
+def _trading_windows(features: pd.DataFrame) -> np.ndarray:
+    # Build windows before filtering labels, so every window is consecutive trading rows.
+    lagged = pd.concat([features.shift(lag) for lag in range(LOOKBACK - 1, -1, -1)], axis=1)
+    return lagged.to_numpy(dtype=np.float32).reshape(len(features), LOOKBACK, len(features.columns))
+
+
+def load_experiment_prices(*, with_indicators: bool = False) -> pd.DataFrame:
+    start_date = (pd.Timestamp(END_DATE) - pd.DateOffset(years=6)).date().isoformat()
+    load = initialize_df if with_indicators else load_prices
+    return load(TICKER, start_date, END_DATE)
+
+
+def split_target_rows(rows: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Reserve the latest complete train, validation and test periods before filtering labels."""
+    required = TRAINING_SESSIONS + VALIDATION_SESSIONS + TEST_SESSIONS
+    if rows < required:
+        raise ValueError(f'The experiment needs {required} trading days. Only {rows} are available.')
+    training_start = rows - required
+    validation_start = training_start + TRAINING_SESSIONS
+    test_start = validation_start + VALIDATION_SESSIONS
+    return (
+        np.arange(training_start, validation_start),
+        np.arange(validation_start, test_start),
+        np.arange(test_start, rows),
+    )
+
+
+@dataclass(frozen=True)
+class DirectionPredictions:
+    test: np.ndarray
+    label: str
+
+
+PredictUp = Callable[[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray], DirectionPredictions]
+
+
+def print_test_errors(close: pd.Series, estimates: pd.DataFrame, horizon: int) -> None:
+    actual = close.reindex(estimates.index)
+    origin = close.shift(horizon).reindex(estimates.index)
+    realized_return = (actual - origin) / origin
+    large_move = np.isfinite(realized_return) & (realized_return.abs() > MOVE_THRESHOLD)
+    rows = {}
+    for name, predicted in estimates.items():
+        valid = np.isfinite(actual) & np.isfinite(predicted)
+        error = (predicted - actual)[valid]
+        moves = large_move & valid
+        direction_correct = np.sign((predicted - origin)[moves]) == np.sign(realized_return[moves])
+        rows[name] = {
+            'Test days': len(error),
+            'MAE ($)': error.abs().mean(),
+            'RMSE ($)': np.sqrt(error.pow(2).mean()),
+            'R²': r2_score(actual[valid], predicted[valid]) if len(error) >= 2 else np.nan,
+            'Mean signed error ($)': error.mean(),
+            'Move days': int(moves.sum()),
+            'Move MAE ($)': (predicted - actual)[moves].abs().mean(),
+            'Move direction (%)': 100 * direction_correct.mean(),
+        }
+    print(f'\n{horizon}-trading-day forecasts on {estimates.index[0]:%Y-%m-%d} through {estimates.index[-1]:%Y-%m-%d}')
+    print(f'Move metrics use absolute realized changes above {MOVE_THRESHOLD:.1%}.')
+    print(pd.DataFrame.from_dict(rows, orient='index').to_string(float_format=lambda value: f'{value:.3f}'))
+
+
+def forecast_prices(predictors: tuple[PredictUp, ...]) -> dict[int, pd.DataFrame]:
+    """Fit on training labels, tune on validation labels and price forecasts on held-out dates."""
+    prices = load_experiment_prices(with_indicators=True)
+    close = prices['Close']
+    train_targets, validation_targets, test_targets = split_target_rows(len(close))
+    close_windows = _trading_windows(prices[['Close']])
+    indicator_windows = _trading_windows(prices[['Close', *INDICATOR_COLUMNS]])
+    windows = dict(zip(FEATURE_SETS, (close_windows, indicator_windows)))
+    valid_windows = np.isfinite(indicator_windows).all(axis=(1, 2))
+    test_forecasts = {}
+
+    for horizon in FORECAST_HORIZONS:
+        future_close = close.shift(-horizon)
+        returns = (future_close - close) / close
+        labels = _direction_labels(returns, MOVE_THRESHOLD).to_numpy()
+        valid_origins = valid_windows & (np.isfinite(returns) & (close > 0) & (future_close > 0)).to_numpy() # pyright: ignore[reportAttributeAccessIssue]
+        returns = returns.to_numpy()
+
+        # Purge outcomes that arrive after the first forecast origin in the next period.
+        train = train_targets[train_targets <= validation_targets[0] - horizon] - horizon
+        train = train[train >= 0]
+        train = train[valid_origins[train] & np.isfinite(labels[train])]
+        validation = validation_targets[validation_targets <= test_targets[0] - horizon] - horizon
+        validation = validation[valid_origins[validation]]
+        test = test_targets - horizon
+        test = test[valid_origins[test]]
+
+        train_labels = labels[train].astype(int)
+        validation_labels = labels[validation]
+        if np.unique(train_labels).size != 2 or not np.isfinite(validation_labels).any() or not len(test):
+            raise ValueError(f'Insufficient usable training, validation or test data for the {horizon}-day horizon.')
+
+        up_return = returns[train[train_labels == 1]].mean()
+        down_return = returns[train[train_labels == 0]].mean()
+        test_prices = close.iloc[test_targets].to_frame('Actual Close')
+        for feature_set, features in windows.items():
+            for predict_up in predictors:
+                result = predict_up(features[train], train_labels, features[validation], validation_labels, features[test])
+                test_prices[f'{result.label} ({feature_set})'] = _price_estimates(
+                    close, test, horizon, result.test, up_return, down_return
+                )
+
+        print_test_errors(close, test_prices.drop(columns='Actual Close'), horizon)
+        test_forecasts[horizon] = test_prices
+
+    return test_forecasts
+
+
+def _price_estimates(close, origins, horizon, up_probability, up_return, down_return) -> pd.Series:
+    expected_return = down_return + up_probability * (up_return - down_return)
+    values = close.iloc[origins].to_numpy() * (1 + expected_return)
+    return pd.Series(values, index=close.index[origins + horizon])
