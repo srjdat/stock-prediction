@@ -1,18 +1,21 @@
 import os
+
 os.environ['OMP_NUM_THREADS'] = '1'
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
 
-from nn import neural
-from trees import trees
-import pandas as pd
-import torch
-import numpy as np
-from scipy.stats import pearsonr
-from ade import ade
+import matplotlib.pyplot as plt
 
-def main(): 
-    ade()
-    
+from ade import ade
+from nn import main as nn_main
+from trees import main as trees_main
+
+
+def main():
+    ade(show=False)
+    nn_main(show=False)
+    trees_main(show=False)
+    plt.show()
+
 
 if __name__ == "__main__": 
     main()
