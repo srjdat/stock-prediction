@@ -1,13 +1,14 @@
+from functools import partial
+
 from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from sklearn.metrics import log_loss
 from xgboost import XGBClassifier
 
 from data_init import DirectionPredictions, FEATURE_SETS, forecast_prices
 
-MAX_DEPTHS = (2, 5, 10, 50, 100)
+MAX_DEPTHS = (30, 50, 100)
 
 
 def _fit_tree(depth: int, features: np.ndarray, labels: np.ndarray) -> XGBClassifier:
@@ -28,28 +29,21 @@ def _fit_tree(depth: int, features: np.ndarray, labels: np.ndarray) -> XGBClassi
 
 
 def _predict_up(
+    depth: int,
     train_features: np.ndarray,
     train_labels: np.ndarray,
-    validation_features: np.ndarray,
-    validation_labels: np.ndarray,
+    _validation_features: np.ndarray,
+    _validation_labels: np.ndarray,
     test_features: np.ndarray,
 ) -> DirectionPredictions:
     train = train_features.reshape(len(train_features), -1)
     test = test_features.reshape(len(test_features), -1)
-    labeled = np.isfinite(validation_labels)
-    validation = validation_features[labeled].reshape(labeled.sum(), -1)
-    models = {depth: _fit_tree(depth, train, train_labels) for depth in MAX_DEPTHS}
-    selected = min(
-        models,
-        key=lambda depth: log_loss(
-            validation_labels[labeled], models[depth].predict_proba(validation)[:, 1], labels=[0, 1]
-        ),
-    )
-    return DirectionPredictions(models[selected].predict_proba(test)[:, 1], f'Depth {selected}')
+    model = _fit_tree(depth, train, train_labels)
+    return DirectionPredictions(model.predict_proba(test)[:, 1], f'Depth {depth}')
 
 
 def trees() -> dict[int, pd.DataFrame]:
-    return forecast_prices((_predict_up,))
+    return forecast_prices(tuple(partial(_predict_up, depth) for depth in MAX_DEPTHS))
 
 
 def main(*, show: bool = True) -> None:
@@ -58,21 +52,19 @@ def main(*, show: bool = True) -> None:
         len(forecasts), len(FEATURE_SETS), sharex=True, sharey=True,
         figsize=(14, 9), squeeze=False, layout='constrained',
     )
-    fig.suptitle('XGBoost test close estimates at validation-selected depths')
+    fig.suptitle('XGBoost test close estimates by depth')
     depth_styles = {50: '--', 100: ':'}
-    legend = {}
 
     for (horizon, prices), row in zip(forecasts.items(), axes):
         for feature_set, ax in zip(FEATURE_SETS, row):
-            actual, = ax.plot(prices.index, prices['Actual Close'], color='black', label='Actual Close')
-            legend['Actual Close'] = actual
+            ax.plot(prices.index, prices['Actual Close'], color='black', label='Actual Close')
             for color_index, depth in enumerate(MAX_DEPTHS):
                 label = f'Depth {depth}'
                 column = f'{label} ({feature_set})'
-                if column in prices:
-                    line, = ax.plot(prices.index, prices[column], label=label, color=f'C{color_index}',
-                                    linestyle=depth_styles.get(depth, '-'), linewidth=1)
-                    legend[label] = line
+                ax.plot(
+                    prices.index, prices[column], label=label, color=f'C{color_index}',
+                    linestyle=depth_styles.get(depth, '-'), linewidth=1,
+                )
             ax.set_title(f'{horizon}-trading-day horizon · {feature_set}')
             ax.set_ylabel('Closing price ($)')
 
@@ -81,7 +73,8 @@ def main(*, show: bool = True) -> None:
     axes[-1, 0].xaxis.set_major_formatter(ConciseDateFormatter(locator))
     for ax in axes[-1]:
         ax.set_xlabel('Target date')
-    fig.legend(legend.values(), legend.keys(), loc='outside lower center', ncols=len(legend))
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc='outside lower center', ncols=len(labels))
     if show:
         plt.show()
 
