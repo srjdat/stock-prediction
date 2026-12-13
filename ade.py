@@ -1,6 +1,7 @@
+from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
-import yfinance as yf
 from data_init import FORECAST_HORIZONS, init, print_test_errors, split_target_rows
 
 def ade_derivative(y, k, N_ADE) -> float:
@@ -57,6 +58,45 @@ def ade_forecast(y, k, N_ADE, delta_k) -> float:
     a_1k = ade_derivative(y=y, k=k, N_ADE=N_ADE)
     return y.iloc[k] + a_1k * delta_k
 
+
+def quadratic_trend(close: pd.Series, window: int) -> pd.DataFrame:
+    """
+    Estimate the trend, slope and second derivative at each trading day's close.
+
+    Fliess & Join (arXiv:0901.1945v1), sections 3 and 4.1, use a degree-two
+    Taylor polynomial. The degree is fixed, while window is the number of
+    trading intervals from the oldest close to the forecast origin.
+    """
+    if window < 2:
+        raise ValueError('A quadratic trend requires at least three closes.')
+
+    # At normalized time t = 0 (today), the coefficients of 1, t, t²/2
+    # are the level and first two derivatives in units of one window.
+    t = np.linspace(-1.0, 0.0, window + 1)
+    basis = np.column_stack((np.ones_like(t), t, t**2 / 2))
+
+    # For N=2, the integrals in Eq. (5) reduce to moments of order 0, 1, 2.
+    # Apply the same trapezoidal rule to the data and the polynomial so
+    # discretization preserves constant, linear and quadratic inputs.
+    moments = basis.T.copy()
+    moments[:, [0, -1]] *= 0.5
+    weights = np.linalg.solve(moments @ basis, moments)
+    weights[1] /= window
+    weights[2] /= window**2
+
+    result = pd.DataFrame(index=close.index, columns=['trend', 'slope', 'curvature'], dtype=float)
+    if len(close) > window:
+        history = np.lib.stride_tricks.sliding_window_view(close.to_numpy(dtype=float), window + 1)
+        result.iloc[window:] = history @ weights.T
+    return result
+
+
+def quadratic_forecast(trend: pd.DataFrame, horizon: int) -> pd.Series:
+    """Extrapolate at the origin, then align the estimate with its target date."""
+    estimate = trend['trend'] + horizon * trend['slope'] + 0.5 * horizon**2 * trend['curvature']
+    return estimate.shift(horizon)
+
+
 def ade(*, show: bool = True):
     df: pd.DataFrame = init(ade = True) # type: ignore
     # window size for ade got from: Cui, T., Xu, G., Zhou, A., Chen, J., Cook, A., & Wang, Z. (2026). APSO-enhanced algebraic derivative estimation approach for real-time traffic flow prediction on critical road sections during wildfire evacuation. Transportmetrica B: Transport Dynamics, 14(1). https://doi.org/10.1080/21680566.2025.2612243
@@ -64,6 +104,9 @@ def ade(*, show: bool = True):
     _, _, test_targets = split_target_rows(len(df))
     test_dates = df.index[test_targets]
     close = df['Close']
+    trends = {window: quadratic_trend(close, window) for window in N_ADE}
+    for window, trend in trends.items():
+        df[f'ade_curvature_{window}'] = trend['curvature']
 
     for delta in FORECAST_HORIZONS:
         estimates = {}
@@ -74,28 +117,38 @@ def ade(*, show: bool = True):
             forecast = pd.Series(ade_preds, index=test_dates, dtype=float)
             df[prediction_column] = forecast
             df[error_column] = df[prediction_column] - close
-            estimates[f'N_ADE={window}'] = forecast
+            estimates[f'Linear N_ADE={window}'] = forecast
+
+            curved = quadratic_forecast(trends[window], delta).iloc[test_targets]
+            df[f'ade_quadratic_pred_{delta}_{window}'] = curved
+            df[f'ade_quadratic_error_{delta}_{window}'] = curved - close.loc[test_dates]
+            estimates[f'Quadratic N_ADE={window}'] = curved
         print_test_errors(close, pd.DataFrame(estimates), delta)
 
     df_plot = df.iloc[test_targets]
 
+    methods = [('Linear ADE', 'ade_pred'), ('Quadratic trend', 'ade_quadratic_pred')]
     fig, axes = plt.subplots(
-        len(FORECAST_HORIZONS), 1, figsize=(12, 9), sharex=True, sharey=True,
+        len(FORECAST_HORIZONS), len(methods), figsize=(14, 9), sharex=True, sharey=True,
         squeeze=False, layout='constrained',
     )
-    axes = axes[:, 0]
     fig.suptitle('ADE forecasts on the shared test period')
 
-    for delta, ax in zip(FORECAST_HORIZONS, axes):
-        ax.plot(df_plot.index, df_plot['Close'], label='Actual Close', color='black', alpha=.7)
-        for window in N_ADE:
-            ax.plot(df_plot.index, df_plot[f'ade_pred_{delta}_{window}'], label=f'N_ADE={window}', linewidth=1)
-        ax.set_title(f'{delta}-trading-day horizon')
-        ax.set_ylabel('Closing price ($)')
-        ax.grid(alpha=.25)
+    for delta, row in zip(FORECAST_HORIZONS, axes):
+        for (method, prefix), ax in zip(methods, row):
+            ax.plot(df_plot.index, df_plot['Close'], label='Actual Close', color='black', alpha=.7)
+            for window in N_ADE:
+                ax.plot(df_plot.index, df_plot[f'{prefix}_{delta}_{window}'], label=f'N_ADE={window}', linewidth=1)
+            ax.set_title(f'{delta}-trading-day horizon · {method}')
+            ax.set_ylabel('Closing price ($)')
+            ax.grid(alpha=.25)
 
-    axes[-1].set_xlabel('Target date')
-    handles, labels = axes[0].get_legend_handles_labels()
+    locator = AutoDateLocator(minticks=4, maxticks=6)
+    axes[-1, 0].xaxis.set_major_locator(locator)
+    axes[-1, 0].xaxis.set_major_formatter(ConciseDateFormatter(locator))
+    for ax in axes[-1]:
+        ax.set_xlabel('Target date')
+    handles, labels = axes[0, 0].get_legend_handles_labels()
     fig.legend(handles, labels, loc='outside lower center', ncols=len(labels))
     if show:
         plt.show()
