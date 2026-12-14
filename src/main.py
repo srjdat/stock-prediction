@@ -12,16 +12,9 @@ from trees import main as trees_main
 
 
 def main():
-    runtimes = {}
-    for name, method in (('ADE', ade), ('NN', nn_main), ('Trees', trees_main)):
-        start = perf_counter()
+    # no timer on here just run all three and show the plot after
+    for method in (ade, nn_main, trees_main): 
         method(show=False)
-        runtimes[name] = perf_counter() - start
-
-    print('\nRuntime by method (seconds)')
-    for name, elapsed in runtimes.items():
-        print(f'{name:<6} {elapsed:>9.3f}')
-
     plt.show()
 
 
