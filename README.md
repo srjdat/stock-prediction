@@ -19,11 +19,13 @@ python main.py
 
 Run `python benchmark.py` and copy the three averages into the table. The benchmark runs each method five times and reports elapsed seconds. Each run includes its Yahoo Finance data download, any feature computation and model training, and forecast generation. The benchmark skips test metric tables and plots.
 
+
 ----------------------------------------------------------------------------------------------
 | ADE   | Linear and quadratic forecasts with window parameters of 25, 50, and 100  | .244s  |
 | NN    | MLP and LSTM, each with both feature sets                                 | .297s  |
 | Trees | XGBoost with depth limits of 30, 50, and 100, each with both feature sets | 1.131s |
 ----------------------------------------------------------------------------------------------
+
 
 ## How the experiment works
 
