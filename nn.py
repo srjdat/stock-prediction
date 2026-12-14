@@ -1,8 +1,6 @@
 from copy import deepcopy
 from functools import partial
 
-from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
@@ -102,15 +100,18 @@ def _predict_up(
     return DirectionPredictions(probabilities, label)
 
 
-def neural() -> dict[int, pd.DataFrame]:
+def neural(*, report: bool = True) -> dict[int, pd.DataFrame]:
     torch.manual_seed(0)
     return forecast_prices((
         partial(_predict_up, DirectionMLP, 'MLP'),
         partial(_predict_up, DirectionLSTM, 'LSTM'),
-    ))
+    ), report=report)
 
 
 def main(*, show: bool = True):
+    from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
+    import matplotlib.pyplot as plt
+
     torch.set_num_threads(1)
     forecasts = neural()
     fig, axes = plt.subplots(

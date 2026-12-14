@@ -1,8 +1,10 @@
-from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from data_init import FORECAST_HORIZONS, init, print_test_errors, split_target_rows
+
+# Window sizes from Cui, T., Xu, G., Zhou, A., Chen, J., Cook, A., & Wang, Z. (2026). APSO-enhanced algebraic derivative estimation approach for real-time traffic flow prediction on critical road sections during wildfire evacuation. Transportmetrica B: Transport Dynamics, 14(1). https://doi.org/10.1080/21680566.2025.2612243
+ADE_WINDOWS = (25, 50, 100)
+
 
 def ade_derivative(y, k, N_ADE) -> float:
     """
@@ -97,20 +99,18 @@ def quadratic_forecast(trend: pd.DataFrame, horizon: int) -> pd.Series:
     return estimate.shift(horizon)
 
 
-def ade(*, show: bool = True):
+def ade_forecasts(*, report: bool = True) -> tuple[pd.DataFrame, np.ndarray]:
     df: pd.DataFrame = init(ade = True) # type: ignore
-    # window size for ade got from: Cui, T., Xu, G., Zhou, A., Chen, J., Cook, A., & Wang, Z. (2026). APSO-enhanced algebraic derivative estimation approach for real-time traffic flow prediction on critical road sections during wildfire evacuation. Transportmetrica B: Transport Dynamics, 14(1). https://doi.org/10.1080/21680566.2025.2612243
-    N_ADE = [25, 50, 100]
     _, _, test_targets = split_target_rows(len(df))
     test_dates = df.index[test_targets]
     close = df['Close']
-    trends = {window: quadratic_trend(close, window) for window in N_ADE}
+    trends = {window: quadratic_trend(close, window) for window in ADE_WINDOWS} # type: ignore
     for window, trend in trends.items():
         df[f'ade_curvature_{window}'] = trend['curvature']
 
     for delta in FORECAST_HORIZONS:
         estimates = {}
-        for window in N_ADE:
+        for window in ADE_WINDOWS:
             ade_preds = [ade_forecast(close, target - delta, window, delta) for target in test_targets]
             prediction_column = f'ade_pred_{delta}_{window}'
             error_column = f'ade_error_{delta}_{window}'
@@ -123,8 +123,16 @@ def ade(*, show: bool = True):
             df[f'ade_quadratic_pred_{delta}_{window}'] = curved
             df[f'ade_quadratic_error_{delta}_{window}'] = curved - close.loc[test_dates]
             estimates[f'Quadratic N_ADE={window}'] = curved
-        print_test_errors(close, pd.DataFrame(estimates), delta)
+        if report:
+            print_test_errors(close, pd.DataFrame(estimates), delta) # type: ignore
+    return df, test_targets
 
+
+def ade(*, show: bool = True):
+    from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
+    import matplotlib.pyplot as plt
+
+    df, test_targets = ade_forecasts()
     df_plot = df.iloc[test_targets]
 
     methods = [('Linear ADE', 'ade_pred'), ('Quadratic trend', 'ade_quadratic_pred')]
@@ -137,7 +145,7 @@ def ade(*, show: bool = True):
     for delta, row in zip(FORECAST_HORIZONS, axes):
         for (method, prefix), ax in zip(methods, row):
             ax.plot(df_plot.index, df_plot['Close'], label='Actual Close', color='black', alpha=.7)
-            for window in N_ADE:
+            for window in ADE_WINDOWS:
                 ax.plot(df_plot.index, df_plot[f'{prefix}_{delta}_{window}'], label=f'N_ADE={window}', linewidth=1)
             ax.set_title(f'{delta}-trading-day horizon · {method}')
             ax.set_ylabel('Closing price ($)')

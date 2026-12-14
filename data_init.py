@@ -5,10 +5,11 @@ import pandas as pd
 import yfinance as yf
 import numpy as np
 from sklearn.metrics import r2_score
+from datetime import date
 
 TICKER = 'MSTR'
 START_DATE = '2024-10-28'
-END_DATE = '2026-11-21'
+END_DATE = str(date.today())
 FORECAST_HORIZONS = (1, 5, 10)
 LOOKBACK = 5
 MOVE_THRESHOLD = 0.005
@@ -218,8 +219,8 @@ def print_test_errors(close: pd.Series, estimates: pd.DataFrame, horizon: int) -
     print(pd.DataFrame.from_dict(rows, orient='index').to_string(float_format=lambda value: f'{value:.3f}'))
 
 
-def forecast_prices(predictors: tuple[PredictUp, ...]) -> dict[int, pd.DataFrame]:
-    """Fit on training labels, tune on validation labels and price forecasts on held-out dates."""
+def forecast_prices(predictors: tuple[PredictUp, ...], *, report: bool = True) -> dict[int, pd.DataFrame]:
+    """Fit on training labels, tune on validation labels, and forecast prices on held-out dates."""
     prices = load_experiment_prices(with_indicators=True)
     close = prices['Close']
     train_targets, validation_targets, test_targets = split_target_rows(len(close))
@@ -260,7 +261,8 @@ def forecast_prices(predictors: tuple[PredictUp, ...]) -> dict[int, pd.DataFrame
                     close, test, horizon, result.test, up_return, down_return
                 )
 
-        print_test_errors(close, test_prices.drop(columns='Actual Close'), horizon)
+        if report:
+            print_test_errors(close, test_prices.drop(columns='Actual Close'), horizon)
         test_forecasts[horizon] = test_prices
 
     return test_forecasts

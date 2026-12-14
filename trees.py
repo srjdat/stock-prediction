@@ -1,7 +1,5 @@
 from functools import partial
 
-from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from xgboost import XGBClassifier
@@ -42,11 +40,14 @@ def _predict_up(
     return DirectionPredictions(model.predict_proba(test)[:, 1], f'Depth {depth}')
 
 
-def trees() -> dict[int, pd.DataFrame]:
-    return forecast_prices(tuple(partial(_predict_up, depth) for depth in MAX_DEPTHS))
+def trees(*, report: bool = True) -> dict[int, pd.DataFrame]:
+    return forecast_prices(tuple(partial(_predict_up, depth) for depth in MAX_DEPTHS), report=report)
 
 
 def main(*, show: bool = True) -> None:
+    from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
+    import matplotlib.pyplot as plt
+
     forecasts = trees()
     fig, axes = plt.subplots(
         len(forecasts), len(FEATURE_SETS), sharex=True, sharey=True,
