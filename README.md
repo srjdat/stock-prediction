@@ -37,15 +37,10 @@ Run `python benchmark.py` and copy the three averages into the table. The benchm
 
 | File | What it does |
 | --- | --- |
-| [README.md](README.md) | Documents setup, experiment design, runtime results, and research references. |
-| [main.py](main.py) | Sets thread-related environment variables, runs all three experiments, and displays the plots together. |
-| [benchmark.py](benchmark.py) | Runs each forecast method five times and prints its average elapsed time in seconds. |
 | [data_init.py](data_init.py) | Holds the ticker, dates, horizons, lookback, and split sizes. Downloads prices with `yfinance`, calculates indicators, builds training and test samples, converts direction probabilities to prices, and prints shared metrics. It also contains standalone `label` and `walk_forward` helpers. |
 | [ade.py](ade.py) | Implements the printed linear ADE formula and a quadratic trend estimate using trapezoidal weighting. Evaluates both at window parameters of 25, 50, and 100 and plots their test forecasts. The printed linear formula gives a negative slope on a constant positive price series. |
 | [nn.py](nn.py) | Defines PyTorch MLP and LSTM classifiers. The MLP flattens the five-session window and the LSTM reads it in order. Both use training-only feature scaling and validation-based early stopping before producing test probabilities. |
 | [trees.py](trees.py) | Flattens each five-session window and trains a 50-estimator XGBoost classifier at each configured depth. It converts the models' up probabilities into test price estimates through the shared pipeline and plots the results. |
-| [requirements.txt](requirements.txt) | Lists the packages for data retrieval, feature processing, model training, and plotting. |
-| [.gitignore](.gitignore) | Excludes the local virtual environment, Python bytecode caches, and local scratch scripts `test.py` and `test_ade.py`. |
 
 ## Research and source references
 
